@@ -16,6 +16,8 @@ export function openExportDatabase(path = ":memory:") {
     CREATE TABLE IF NOT EXISTS exports (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       cursor_at TEXT,
+      cursor_id INTEGER,
+      max_release_id INTEGER NOT NULL,
       next_page INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'pending'
     );
@@ -25,6 +27,13 @@ export function openExportDatabase(path = ":memory:") {
       csv TEXT NOT NULL
     );
   `);
+  const columns = db.prepare("PRAGMA table_info(exports)").all();
+  if (!columns.some(({ name }) => name === "cursor_id")) {
+    db.exec("ALTER TABLE exports ADD COLUMN cursor_id INTEGER");
+  }
+  if (!columns.some(({ name }) => name === "max_release_id")) {
+    db.exec("ALTER TABLE exports ADD COLUMN max_release_id INTEGER");
+  }
   return db;
 }
 
@@ -34,34 +43,51 @@ export function addRelease(db, { version, summary, publishedAt }) {
 }
 
 export function requestExport(db) {
-  return db.prepare("INSERT INTO exports DEFAULT VALUES").run().lastInsertRowid;
+  return db.prepare(`
+    INSERT INTO exports (max_release_id) SELECT COALESCE(MAX(id), 0) FROM releases
+  `).run().lastInsertRowid;
 }
 
 export function runExport(db, id, { pageSize = 25, afterPart = () => {} } = {}) {
   const job = db.prepare("SELECT * FROM exports WHERE id = ?").get(id);
   if (!job || job.status === "complete") return;
+  if (job.max_release_id === null) throw new Error("Missing request snapshot; request a new export.");
 
   const readPage = db.prepare(`
     SELECT id, version, summary, published_at
     FROM releases
-    WHERE (? IS NULL OR published_at < ?)
+    WHERE id <= ? AND (? IS NULL OR (published_at, id) < (?, ?))
     ORDER BY published_at DESC, id DESC
     LIMIT ?
   `);
   const writePart = db.prepare("INSERT INTO export_parts (export_id, csv) VALUES (?, ?)");
-  const saveCheckpoint = db.prepare("UPDATE exports SET cursor_at = ?, next_page = ? WHERE id = ?");
-  let { cursor_at: cursorAt, next_page: page } = job;
+  const saveCheckpoint = db.prepare(`
+    UPDATE exports SET cursor_at = ?, cursor_id = ?, next_page = next_page + 1
+    WHERE id = ? AND next_page = ? AND status = 'pending'
+  `);
+  let { cursor_at: cursorAt, cursor_id: cursorId, next_page: page } = job;
 
   for (;;) {
-    const notes = readPage.all(cursorAt, cursorAt, pageSize);
+    const notes = readPage.all(job.max_release_id, cursorAt, cursorAt, cursorId, pageSize);
     if (notes.length === 0) break;
 
-    // A worker can stop between storing a part and recording its progress.
-    writePart.run(id, releaseCsv(notes).slice(header.length));
+    const csv = releaseCsv(notes).slice(header.length);
+    const last = notes.at(-1);
+    cursorAt = last.published_at;
+    cursorId = last.id;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!saveCheckpoint.run(cursorAt, cursorId, id, page).changes) {
+        throw new Error("Export progress changed; retry the export.");
+      }
+      writePart.run(id, csv);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     afterPart({ page, notes });
-    cursorAt = notes.at(-1).published_at;
     page += 1;
-    saveCheckpoint.run(cursorAt, page, id);
   }
 
   db.prepare("UPDATE exports SET status = 'complete' WHERE id = ?").run(id);
