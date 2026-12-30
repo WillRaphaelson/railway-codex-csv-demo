@@ -1,5 +1,7 @@
 # Railway Sandbox CSV demo
 
+The [export investigation](codex/csv-investigation/README.md) covers the background worker and its scenario controls.
+
 A small release-notes API for a Codex debugging exercise. The starting exporter deliberately mishandles commas, line breaks, and quotes in CSV fields. The three fictional release notes in the fixture make the bug visible in a downloaded file.
 
 ## Give Codex the ticket

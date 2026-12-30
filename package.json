@@ -3,9 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.13" },
   "scripts": {
     "start": "node codex/csv-demo/serve.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "experiment": "node codex/csv-investigation/run.mjs"
   }
 }

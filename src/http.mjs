@@ -4,7 +4,7 @@ function csvField(value) {
   return /[",\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
 }
 
-function releaseCsv(rows) {
+export function releaseCsv(rows) {
   return ["version,summary", ...rows.map((row) => `${csvField(row.version)},${csvField(row.summary)}`)]
     .join("\r\n") + "\r\n";
 }
